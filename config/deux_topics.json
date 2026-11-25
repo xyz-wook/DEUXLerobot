@@ -1,5 +1,5 @@
 {
-  "_note": "수집할 토픽 정의. episode_recorder가 목록대로 MCAP에 기록. modality는 추후 LeRobot 변환기 포팅 시 topic->feature 매핑에 재사용.",
+  "_note": "레코더가 MCAP 에 기록하는 토픽 목록. modality 는 각 토픽이 데이터셋의 어느 feature 가 되는지 나타낸다.",
   "dataset_name": "deux_demo",
   "robot_id": "deux001",
   "output_dir": "~/DeuxDataset",

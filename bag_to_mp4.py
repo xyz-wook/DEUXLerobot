@@ -6,17 +6,17 @@
 #     "mcap-ros2-support>=0.5",
 # ]
 # ///
-"""MCAP 에피소드의 카메라 토픽만 mp4 로 뽑는 리뷰용 도구.
+"""MCAP 에피소드의 카메라 토픽을 mp4 로 뽑는 리뷰용 도구.
 
-JPEG 페이로드를 ffmpeg 에 그대로 흘려 H.264 로 재인코딩. cv2 불필요 (mcap + ffmpeg 만).
-프레임 드랍 자리는 직전 프레임을 반복해 실제 시간축 유지 → 리뷰에서 "멈춤" 으로 보이는 게 정직한 표현.
-카메라마다 mp4 하나. --grid 면 다섯 대를 한 화면에 합친 mp4 도 추가.
+JPEG 를 디코딩하지 않고 ffmpeg 에 그대로 넘겨 H.264 로 인코딩한다.
+프레임이 빠진 자리는 직전 프레임을 반복해서 실제 시간축을 유지한다 (데이터의 멈춤이 영상에서도 멈춤으로 보임).
+카메라마다 mp4 하나를 만들고, --grid 를 주면 다섯 대를 한 화면에 합친 mp4 도 만든다.
 
-의존: mcap, mcap-ros2-support, ffmpeg (PATH)
+필요: ffmpeg (PATH)
 사용:
-  python3 bag_to_mp4.py ~/DeuxDataset/20260922/deux001_ep0001_003431592
-  python3 bag_to_mp4.py ~/DeuxDataset/20260922 --topics ego --crf 28      # 디렉토리 = 에피소드 전부
-  python3 bag_to_mp4.py <episode> --grid --max-seconds 30                  # 앞 30초만, 합본 포함
+  uv run bag_to_mp4.py ~/DeuxDataset/20261103/deux001_ep0001_152628484
+  uv run bag_to_mp4.py ~/DeuxDataset/20261103 --topics ego --crf 28     # 날짜 폴더 = 에피소드 전부
+  uv run bag_to_mp4.py <에피소드 폴더> --grid --max-seconds 30          # 앞 30초만, 합본 포함
 """
 from __future__ import annotations
 

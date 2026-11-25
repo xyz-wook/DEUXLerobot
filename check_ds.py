@@ -10,7 +10,7 @@ info = json.loads((O / "meta/info.json").read_text()); fps = info["fps"]
 eps = [json.loads(l) for l in open(O / "meta/episodes.jsonl")]
 cams = [k for k, v in info["features"].items() if v.get("dtype") == "video"]
 names = info["features"]["observation.state"]["names"]; a_names = info["features"]["action"]["names"]
-# 열 위치는 이름으로 찾음 — 관절 버전(28/28)과 add_eef.py 버전(state +EEF, action EEF 또는 관절) 모두 점검
+# 열 위치는 feature 이름으로 찾는다
 idx = lambda ns, *p: [k for k, nm in enumerate(ns) if nm.startswith(p)]
 S_ARM, A_ARM = idx(names, "arm_l_", "arm_r_"), idx(a_names, "arm_l_", "arm_r_")
 A_ARM_S = [names.index(a_names[k]) for k in A_ARM]                     # action 팔 관절에 대응하는 state 열

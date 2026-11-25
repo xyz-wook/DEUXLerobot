@@ -9,43 +9,31 @@
 #     "opencv-python-headless>=4.8",
 # ]
 # ///
-"""녹화된 MCAP(에피소드) → LeRobot v3 데이터셋 변환.
+"""DEUX MCAP 에피소드 → LeRobot v3 데이터셋 변환.
 
-deux_topics.json 의 modality 매핑 기준. mcap 에 스키마가 임베드되어 있어 ROS 설치 없이
-동작하고, deux_hand_msgs 같은 커스텀 메시지도 그대로 디코딩됨.
+MCAP 에 메시지 스키마가 들어 있어 ROS 설치 없이 동작한다 (커스텀 메시지 포함).
 
-설계 (GalaxeaLeRobotToolkit 과 동일한 구조):
-  - 마스터 클럭 = 헤드(ego) 카메라 header.stamp
-    → 프레임 수 = ego 이미지 수, fps 는 그 간격에서 추정, 나머지 스트림을 이 격자에 정렬
-  - 정렬 기준 시각 = header.stamp (기본). DEUX 는 RPi↔Thor 클럭이 1ms 안에 동기돼 있고,
-    header 를 쓰면 발행→녹화 수신 지연(현재 카메라 0.2~1.5ms, 구버전 노드 ~300ms)이 정렬에서 빠짐.
-    단 카메라 노드는 5대 모두 촬영 시각이 아니라 발행 시점에 stamp 를 찍으므로 촬영→발행 지연은
-    stamp 에 그대로 남음: 5대 모두 ~70–85ms (2026-11 deux001 녹화 91개, 팔 움직임 시작을 엔코더와
-    각 카메라 영상에서 맞춰 실측). 카메라끼리는 서로 맞지만 이미지는 짝지어진 팔 상태보다 2~3프레임
-    늦게 정렬됨 — 배포 때도 같은 파이프라인이라 정책 입장에서는 학습과 같은 지연.
-    joint_trajectory 처럼 stamp 를 비워두는 토픽(ros2_control "즉시 실행" 관례)은 log_time 으로 폴백.
-  - 상태/액션 = 선형보간, 이미지 = nearest neighbor
-    (명령 100Hz vs 격자 30Hz 라 보간과 ZOH 의 차이는 5ms 이내 값 차이뿐)
+정렬 방식:
+  - 기준 시계 = 헤드(ego) 카메라. 그 프레임이 격자를 정하고, fps 는 프레임 간격에서 추정한다.
+  - 정렬 기준 시각 = header.stamp (기본). stamp 가 비어 있는 토픽(팔 명령)은 수신 시각(log_time)을 쓴다.
+  - 상태·액션은 선형 보간, 이미지는 가장 가까운 프레임.
+  - 카메라 프레임이 빠진 자리는 채워서 timeline 을 균일하게 유지한다.
 
 출력 feature:
   observation.images.{ego,left_hand_grasp,left_hand_side,right_hand_grasp,right_hand_side}
-  observation.state.{left_arm,right_arm}   (7 DOF, rad)   ← /arm/joint_states 를 arm_l_/arm_r_ 로 분리
-  observation.state.{left_hand,right_hand} (7 DOF, rad)   ← HandCtlMessage.motors[].rad (구버전 bag 은 .degree)
-  action.{left_arm,right_arm}              (7 DOF, rad)   ← joint_trajectory.points[0].positions
-  action.{left_hand,right_hand}            (7 DOF, rad)   ← /hand/*/action_joint (녹화된 경우에만)
-  --arm-vel 을 주면 팔 속도도 추가 (같은 토픽, 위치와 같은 정렬·선형보간):
-  observation.state.{left_arm,right_arm}_vel (7 DOF, rad/s) ← /arm/joint_states 의 velocity
-  action.{left_arm,right_arm}_vel            (7 DOF, rad/s) ← joint_trajectory.points[0].velocities
-                                                              (리더 브리지가 명령 위치와 함께 보내는 목표 속도)
+  observation.state.{left_arm,right_arm}   (7, rad)   ← /arm/joint_states
+  observation.state.{left_hand,right_hand} (7, rad)   ← /hand/{left,right}/info
+  action.{left_arm,right_arm}              (7, rad)   ← /arm/deux_arm_controller/joint_trajectory
+  action.{left_hand,right_hand}            (7, rad)   ← /hand/{left,right}/action_joint (녹화된 경우에만)
+  --arm-vel 을 주면 팔 속도도 추가:
+  observation.state.{left_arm,right_arm}_vel (7, rad/s) ← /arm/joint_states 의 velocity
+  action.{left_arm,right_arm}_vel            (7, rad/s) ← joint_trajectory 의 velocities
 
-손 단위: 출력은 항상 rad. 2026-09-28 이전 bag 은 deg 값이라 에피소드마다 값 범위로 판별해 변환
-(--hand-unit 으로 강제 가능). 필드명은 2026-10-12 부터 degree → rad.
+손 관절은 항상 rad 로 내보낸다. deg 로 녹화된 에피소드는 값 범위로 판별해 변환한다 (--hand-unit 으로 강제 가능).
 
-의존: lerobot, mcap, mcap-ros2-support, opencv-python
 사용:
-  python3 convert_to_lerobot_v3.py ~/DeuxDataset/20260918/deux001_ep0002_180813958 -o ~/data/lerobot/deux_demo \\
-      --task "pick up the cup"
-  python3 convert_to_lerobot_v3.py ~/DeuxDataset/20260918 -o ~/data/lerobot/deux_demo   # 디렉토리 = 에피소드 전부
+  uv run convert_to_lerobot_v3.py ~/DeuxDataset/20261103 -o ~/data/lerobot/deux_task_v3 --task "pick up the cup"
+  uv run convert_to_lerobot_v3.py <에피소드 폴더> -o <출력>          # 에피소드 하나만
 """
 from __future__ import annotations
 
@@ -353,7 +341,7 @@ def scan(mcap_path: Path, clock: str, pipe: "ImagePipeline") -> dict:
             topic = channel.topic
             if topic in cam_topics:
                 key = cam_rev[topic]
-                # header 모드는 stamp 를 읽기 위해 매 메시지 디코딩 (JPEG 페이로드 복사 포함, 수천 장이라 감당 가능)
+                # header 모드는 stamp 를 읽기 위해 매 메시지를 디코딩
                 need_decode = clock == "header" or key not in out["cam_shape"]
                 dec = decode(channel, schema, message.data) if need_decode else None
                 if key not in out["cam_shape"]:  # 해상도 확인용 1장만 실제 디코딩
@@ -394,7 +382,7 @@ def scan(mcap_path: Path, clock: str, pipe: "ImagePipeline") -> dict:
                     else out["hand_cmd"][hand_cmd_rev[topic]]
                 )
                 bucket["ts"].append(stamp_of(message, dec, clock))
-                # 2026-10-12 부터 필드명 degree → rad (값은 2026-09-28 부터 이미 rad)
+                # 구버전 녹화는 필드명이 degree
                 bucket["val"].append([m.rad if hasattr(m, "rad") else m.degree for m in dec.motors])
             elif topic == TASK_TOPIC:
                 dec = decode(channel, schema, message.data)
@@ -464,8 +452,7 @@ def nearest_index(grid: np.ndarray, ts: np.ndarray) -> np.ndarray:
 def nominal_rate(master: np.ndarray) -> float:
     """카메라 공칭 rate. 드랍 간격(median 의 1.5배 초과)을 뺀 평균 간격의 역수.
 
-    median(dt) 는 안 됨 — USB 카메라는 32.5ms 간격에 긴 간격이 가끔 섞여 평균 33.3ms 가 되는
-    식이라 median 이 30.6Hz 처럼 과대평가되고, 전체 개수/구간 은 드랍만큼 과소평가됨.
+    간격의 중앙값은 실제보다 높게 나오고, 전체 개수/구간 은 드랍만큼 낮게 나온다.
     """
     dt = np.diff(master)
     ok = dt < 1.5 * np.median(dt)
@@ -693,7 +680,7 @@ def plan_episode(mcap_path: Path, args, pipe: ImagePipeline) -> dict:
         log(f"  경고: {HAND_CMD_TOPIC['left']} / {HAND_CMD_TOPIC['right']} 미녹화 → hand action 없음")
     normalize_hand_units(states, actions, getattr(args, "hand_unit", "auto"))
 
-    # 팔 속도 (--arm-vel): 위치와 같은 토픽·같은 정렬. 손 단위 판별 뒤에 넣어 그 로직에 영향 없게 함
+    # 팔 속도 (--arm-vel): 위치와 같은 토픽, 같은 정렬
     arm_vel = bool(getattr(args, "arm_vel", False))
     if arm_vel:
         for label, topic, vel in (("관측", ARM_STATE_TOPIC, data["arm_vel"]), ("명령", TRAJ_TOPIC, data["traj_vel"])):
@@ -792,7 +779,7 @@ def main() -> None:
     ap.add_argument("--rotate", action="append", default=[], metavar="CAM=DEG",
                     help="카메라 회전 (예: --rotate left_hand_grasp=180). 90/180/270")
     ap.add_argument("--cams", type=Path, default=None, metavar="JSON",
-                    help="카메라별 어안 보정 설정 (undistort_cams.example.json 참고)")
+                    help="카메라별 어안 보정 설정")
     ap.add_argument("--preview", type=int, nargs="?", const=500, default=None, metavar="IDX",
                     help="변환 대신 카메라별 raw|보정 비교 PNG 만 저장하고 종료 (기본 500번째 프레임)")
     ap.add_argument("--preview-dir", type=Path, default=Path("preview"), help="--preview 출력 디렉토리")

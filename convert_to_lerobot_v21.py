@@ -9,39 +9,30 @@
 #     "pyarrow>=14",
 # ]
 # ///
-"""녹화된 MCAP(에피소드) → LeRobot v2.1 데이터셋 변환 (표준 형식, GR00T 전용 파일 없음).
+"""DEUX MCAP 에피소드 → LeRobot v2.1 데이터셋 변환.
 
-정렬(마스터 클럭·보간·드랍 채움·커버리지 클리핑·이미지 nearest)은 convert_to_lerobot_v3.py 와 동일 —
-그 모듈의 plan_episode 를 그대로 재사용하고, 여기서는 v2.1 레이아웃으로 쓰는 부분만 담당.
-lerobot 라이브러리에 의존하지 않음 (현행 lerobot 은 v3 만 씀). parquet 은 pyarrow, 비디오는 ffmpeg 직접.
+정렬(기준 시계, 보간, 빠진 프레임 채움)은 convert_to_lerobot_v3.py 와 같다. 그 모듈의 plan_episode 를
+그대로 쓰고, 여기서는 v2.1 레이아웃으로 쓰는 부분만 담당한다. lerobot 라이브러리 없이 parquet 은 pyarrow,
+비디오는 ffmpeg 로 직접 쓴다.
 
 v3 와의 차이:
-  - state/action 이 하나의 벡터: observation.state[28], action[28] (LeRobot so100/aloha 와 같은 방식)
+  - state/action 이 벡터 하나: observation.state[28], action[28]
   - 에피소드별 파일: data/chunk-000/episode_000000.parquet, videos/chunk-000/<key>/episode_000000.mp4
-  - meta 는 표준 4개뿐: info.json · episodes.jsonl · episodes_stats.jsonl · tasks.jsonl
-    (전체 stats 는 v2.1 에서 episodes_stats 를 합쳐 계산하므로 stats.json 없음)
+  - meta: info.json · episodes.jsonl · episodes_stats.jsonl · tasks.jsonl
   - episodes_stats 의 이미지 통계는 LeRobot v2.1 compute_stats 와 같은 규칙으로 계산
-    (샘플 수 = clip(len^0.75, 100, 10000), 긴 변 300px 이상이면 다운샘플, 채널별 0~1, shape 3×1×1)
-
-단위: 팔·손 모두 rad 로 통일 (손 단위 판별·변환은 convert_to_lerobot_v3.normalize_hand_units 공유).
 
 출력:
   observation.state [28] = arm_l_joint1..7, arm_r_joint1..7, left_hand_motor1..7, right_hand_motor1..7 (rad)
-  --arm-vel 을 주면 팔 속도를 별도 열로 추가 (state/action 28 은 그대로 → 기존 학습 설정과 호환):
-    observation.arm_velocity [14] = /arm/joint_states 의 velocity (rad/s, 왼팔 7 · 오른팔 7)
-    action.arm_velocity      [14] = joint_trajectory.points[0].velocities (rad/s, 리더 브리지의 목표 속도)
-  action            [28] = 같은 순서 (손 명령 /hand/*/action_joint 미녹화면 [14], 팔만)
+  action            [28] = 같은 순서 (손 명령이 녹화되지 않았으면 팔만 [14])
   observation.images.{ego,left_hand_grasp,left_hand_side,right_hand_grasp,right_hand_side}
+  --arm-vel 을 주면 팔 속도를 별도 열로 추가 (state/action 28 은 그대로):
+    observation.arm_velocity [14] = /arm/joint_states 의 velocity (rad/s, 왼팔 7 · 오른팔 7)
+    action.arm_velocity      [14] = joint_trajectory 의 velocities (rad/s)
 
-GR00T(Isaac-GR00T) 로 학습할 때는 meta/modality.json 을 직접 추가하면 됨 (stats.json /
-relative_stats.json 은 GR00T 가 학습 시작 시 자동 생성). 벡터 구간:
-  left_arm 0:7 · right_arm 7:14 · left_hand 14:21 · right_hand 21:28, 언어는 original_key "task_index"
-
-의존: mcap, mcap-ros2-support, opencv-python, numpy, pyarrow, ffmpeg (PATH)
-  `uv run convert_to_lerobot_v21.py ...` 로 실행하면 위 패키지는 uv 가 자동 설치. ffmpeg 는 PATH 의 것 사용
+필요: ffmpeg (PATH). 파이썬 패키지는 `uv run` 이 설치한다.
 사용:
-  python3 convert_to_lerobot_v21.py ~/DeuxDataset/20260928 -o ~/data/lerobot_v21/deux --task "pick up the bread"
-  python3 convert_to_lerobot_v21.py <ep_dir_a> <ep_dir_b> -o <out>       # 입력 여러 개
+  uv run convert_to_lerobot_v21.py ~/DeuxDataset/20261103 -o ~/data/lerobot/deux_task_v21 --task "pick up the bread"
+  uv run convert_to_lerobot_v21.py <폴더 a> <폴더 b> -o <출력>       # 입력 여러 개
 """
 from __future__ import annotations
 

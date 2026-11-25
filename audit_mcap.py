@@ -8,27 +8,25 @@
 #     "opencv-python-headless>=4.8",
 # ]
 # ///
-"""녹화된 MCAP 에피소드 검수 — LeRobot 변환 전에 쓸 수 있는 에피소드인지 판정.
+"""DEUX MCAP 에피소드 검수 — LeRobot 변환 전에 쓸 수 있는 에피소드인지 판정한다.
 
-에피소드마다 OK / WARN / FAIL 을 내고, FAIL 은 변환에서 빼야 하는 것.
-토픽 이름은 convert_to_lerobot_v3.py 와 공유 (변환기가 읽는 토픽 = 검수하는 토픽).
+에피소드마다 OK / WARN / FAIL 을 낸다. FAIL 은 변환에서 빼야 한다.
 
-FAIL (기본 기준, 옵션으로 조정)
+FAIL (기준은 옵션으로 조정)
   - 필수 토픽 누락 (카메라 5, 팔 상태/명령, 손 상태/명령)
   - 카메라 프레임 손실 > --max-drop (5%)
-  - 1초 넘는 수신 공백 (블랙아웃)
+  - 1초 넘는 수신 공백
   - 깨진 JPEG
-  - RPi↔Thor 시계 어긋남 > --max-clock-ms (100ms) 또는 1970년 stamp (PTP 문제)
+  - 손 쪽 컴퓨터와 본체의 시계 차 > --max-clock-ms (100ms), 또는 시계가 맞춰지지 않은 stamp
 WARN
   - 카메라 손실 1% ~ --max-drop
-  - 녹화 시작/끝에서 늦게 들어온 스트림 > 1초 (변환 시 그 구간이 잘림)
+  - 녹화 시작/끝에서 1초 넘게 늦게 들어온 스트림 (변환 시 그 구간이 잘림)
   - 손 관측값 이상치 (|rad| ≥ 3.1)
   - task 미기록 (/task/instruction 없음 → 변환 시 --task 로 지정)
-참고만 (판정 무관): 녹화 시작 직후 수신 지연 — 늦게 왔을 뿐 손실 아님, header 기준 정렬이라 무관
 
 사용:
-  uv run audit_mcap.py /datasets/.../20261023                       # 날짜 폴더 = 에피소드 전부
-  uv run audit_mcap.py <ep_dir> <ep_dir> --json audit.json --jobs 8
+  uv run audit_mcap.py ~/DeuxDataset/20261103                        # 날짜 폴더 = 에피소드 전부
+  uv run audit_mcap.py <에피소드 폴더> <에피소드 폴더> --json audit.json --jobs 8
   uv run audit_mcap.py <날짜 폴더> --fast                            # JPEG 디코딩 생략 (마커만 확인)
 """
 from __future__ import annotations
@@ -54,8 +52,8 @@ OTHERS = {"arm_state": core.ARM_STATE_TOPIC, "arm_cmd": core.TRAJ_TOPIC,
           "Linfo": core.HAND_INFO_TOPIC["left"], "Rinfo": core.HAND_INFO_TOPIC["right"],
           "Lcmd": core.HAND_CMD_TOPIC["left"], "Rcmd": core.HAND_CMD_TOPIC["right"]}
 TOPICS = {**CAMS, **OTHERS}
-RPI = ("L0", "L1", "R0", "R1", "Linfo", "Rinfo", "Lcmd", "Rcmd")  # 손 RPi 시계로 stamp 찍는 토픽
-STAMP_MIN = 1.6e9  # 2020-09 이전 stamp 는 시계 미동기 (1970 등)
+RPI = ("L0", "L1", "R0", "R1", "Linfo", "Rinfo", "Lcmd", "Rcmd")  # 손 쪽 컴퓨터의 시계로 stamp 를 찍는 토픽
+STAMP_MIN = 1.6e9  # 이보다 이른 stamp 는 시계가 맞춰지지 않은 것
 HAND_SENTINEL = 3.1
 
 
@@ -117,7 +115,7 @@ def audit(ep: Path, fast: bool) -> dict:
                 t["stamp_ok"] = bool(np.median(sp[valid]) > STAMP_MIN)
                 t["off"] = float(np.median(lg[valid] - sp[valid]))
                 if k in CAMS:  # 촬영 stamp 간격으로 실제 손실 계산
-                    # 간격마다 "몇 프레임 분량인지" 반올림해서 빠진 장수를 셈 → 32~37ms 흔들림은 손실로 안 셈
+                    # 간격마다 몇 프레임 분량인지 반올림해서 빠진 장수를 센다 (간격의 작은 흔들림은 손실로 안 셈)
                     g = np.diff(np.sort(sp[valid]))
                     period = float(np.median(g))
                     lost = int(np.clip(np.round(g / period) - 1, 0, None).sum()) if period > 0 else 0
@@ -128,7 +126,7 @@ def audit(ep: Path, fast: bool) -> dict:
         r["topics"][k] = t
         if k == "ego":
             ego_off = t.get("off")
-    # RPi 토픽의 시계 차 = (수신-stamp) 를 Thor 토픽(ego)과 비교. 네트워크 지연 수 ms 를 넘으면 시계 문제
+    # 손 쪽 토픽의 시계 차 = (수신 − stamp) 를 본체 토픽(ego)과 비교
     if ego_off is not None:
         for k in RPI:
             if "off" in r["topics"][k]:
@@ -180,7 +178,7 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1), help="병렬 프로세스 수")
     ap.add_argument("--fast", action="store_true", help="JPEG 전체 디코딩 대신 시작/끝 마커만 확인")
     ap.add_argument("--max-drop", type=float, default=0.05, help="카메라 손실 FAIL 기준 (기본 0.05)")
-    ap.add_argument("--max-clock-ms", type=float, default=100.0, help="RPi↔Thor 시계 차 FAIL 기준 ms")
+    ap.add_argument("--max-clock-ms", type=float, default=100.0, help="손 쪽 컴퓨터와 본체의 시계 차 FAIL 기준 (ms)")
     a = ap.parse_args()
 
     eps = episode_dirs(a.inputs)
