@@ -6,8 +6,8 @@ DEUX 의 `episode_recorder` 는 에피소드마다 MCAP 파일 하나를 남깁�
 학습에 쓸 수 있는 형태로 바꾸는 과정 전체를 다룹니다.
 
 ```
-MCAP 에피소드 ──▶ 검수 ──▶ LeRobot 변환 ──▶ 점검 ──▶ (선택) GR00T 데이터셋
-               audit_mcap   convert_to_lerobot_v21   check_ds   convert_to_gr00t
+MCAP 에피소드 ──▶ 검수 ──▶ LeRobot 변환 ──▶ 점검
+               audit_mcap   convert_to_lerobot_v21   check_ds
                bag_to_mp4   convert_to_lerobot_v3
 ```
 
@@ -99,14 +99,6 @@ uv run --with pyarrow --with numpy --with pandas check_ds.py ~/data/lerobot/deux
 
 v2.1 데이터셋의 구조, 값의 튐, 영상 프레임 수를 확인합니다. `ffprobe` 를 `~/.local/bin/ffprobe` 에서 찾습니다.
 
-### 4. (선택) GR00T 학습용 데이터셋
-
-```bash
-uv run convert_to_gr00t.py ~/data/lerobot/deux_task_v21
-```
-
-v2.1 데이터셋을 하드링크로 복제하고 `meta/modality.json` 을 추가합니다. 원본은 바뀌지 않습니다.
-
 ## 자주 쓰는 옵션 (두 변환기 공통)
 
 | 옵션 | 기본값 | 설명 |
@@ -130,12 +122,6 @@ v2.1 데이터셋을 하드링크로 복제하고 `meta/modality.json` 을 추�
 - **action 은 운영자 입력이 아니라 하드웨어 직전의 명령입니다.** 팔은 관절 목표 위치, 손은 모터 목표 7개입니다.
   학습된 정책이 같은 자리에 같은 형태로 명령을 보낼 수 있게 하기 위해서입니다.
 
-알아 둘 점:
-
-- 카메라 노드는 촬영 시각이 아니라 발행 시점에 `header.stamp` 를 찍습니다. 그래서 이미지가 짝지어진 팔 상태보다
-  약 70~85 ms(2~3 프레임) 늦습니다 (2026-11 실측). 배포 때도 같은 파이프라인이라 정책은 학습 때와 같은 지연을 봅니다.
-- 손 관절 단위는 출력에서 항상 rad 입니다. 2026-09-28 이전 녹화는 deg 라서 값 범위로 판별해 바꿉니다 (`--hand-unit` 으로 강제 가능).
-
 ## 파일
 
 | 파일 | 역할 |
@@ -145,12 +131,6 @@ v2.1 데이터셋을 하드링크로 복제하고 `meta/modality.json` 을 추�
 | `audit_mcap.py` | 변환 전 에피소드 검수 |
 | `bag_to_mp4.py` | 카메라 토픽을 mp4 로 (리뷰용) |
 | `check_ds.py` | 변환한 v2.1 데이터셋 점검 |
-| `convert_to_gr00t.py` | v2.1 → GR00T 학습용 (`modality.json` 추가) |
 | `config/deux_topics.json` | 레코더가 기록하는 토픽 목록과 역할 |
 
 스크립트들은 같은 폴더에 두고 실행해야 합니다 (`convert_to_lerobot_v3.py` 를 서로 불러 씁니다).
-
-## 참고
-
-구조는 [GalaxeaLeRobotToolkit](https://github.com/OpenGalaxea/GalaxeaLeRobotToolkit) 을 참고했습니다
-(마스터 카메라 격자에 나머지 스트림을 맞추는 방식). 코드는 DEUX 토픽과 메시지에 맞춰 새로 쓴 것입니다.
