@@ -81,6 +81,30 @@ uv run convert_to_lerobot_v21.py ~/DeuxDataset/20261103 \
   순서: 왼팔 7 · 오른팔 7 · 왼손 7 · 오른손 7 (rad).
 - GR00T N1.x 처럼 v2.1 을 읽는 학습 코드에 씁니다.
 
+#### 촉각·팔 관절 토크 (선택, v2.1)
+
+`/hand/{left,right}/tactile` 이 녹화된 데이터(빨래 개기 등)는 `--tactile` 을 붙이면 PaXini 촉각이 함께 들어갑니다.
+`--effort` 는 팔 관절 토크를 넣습니다. 둘 다 붙이지 않으면 결과는 예전과 바이트 단위로 같습니다.
+
+```bash
+uv run convert_to_lerobot_v21.py ~/DeuxDataset/20261207 ~/DeuxDataset/20261208 \
+    -o ~/data/lerobot/deux_folding_laundry_tactile_v21 --task "Fold the laundry" --vcodec libsvtav1 --tactile --effort
+```
+
+| 열 | 모양 | 내용 |
+|---|---|---|
+| `observation.tactile.left` / `.right` | [762] | 엄지 127점 × (fx, fy, fz), 이어서 검지 127점 × (fx, fy, fz). raw count |
+| `observation.tactile_resultant` | [12] | 왼엄지·왼검지·오른엄지·오른검지 × (Fx, Fy, Fz) [N] = 합력 바이트 × 0.1 |
+| `observation.tactile_age_ms` | [4] | 붙인 샘플이 프레임 시각보다 얼마나 앞섰는지 [ms] |
+| `observation.arm_effort` | [14] | `/arm/joint_states` effort, 팔 관절 토크 [Nm] (`--effort`) |
+
+- 50 Hz 원본은 `tactile/chunk-000/episode_000000.parquet` 에 따로 남습니다(`time_s` 는 첫 프레임 기준 초, 음수는 첫 프레임 이전).
+  0.3초 같은 촉각 창은 여기서 꺼내 씁니다.
+- `meta/tactile.json` 에 센서·단위·맞춤 규칙·점 좌표가, `meta/tactile_qc.jsonl` 에 에피소드별 수신율·끊김·CRC·age 가 있습니다.
+- 영점(tare), 점별 N 환산, 왼손 거울 변환은 하지 않습니다. raw 를 그대로 두고 학습 쪽 전처리에서 합니다.
+- 촉각 토픽이 없는 에피소드는 건너뛰고 로그에 남깁니다.
+- 점 좌표는 `tactile/pxsr_stddp03b_points.json` 에서 읽으므로 변환기와 같은 폴더 구성을 유지해야 합니다.
+
 ### 2-B. LeRobot v3 로 변환
 
 ```bash
@@ -111,6 +135,8 @@ v2.1 데이터셋의 구조, 값의 튐, 영상 프레임 수를 확인합니다
 | `--rotate CAM=DEG` | 없음 | 카메라 회전 (90 / 180 / 270) |
 | `--cams <json>` | 없음 | 손 카메라 어안 보정 설정 |
 | `--overwrite` | 꺼짐 | 출력 폴더가 있으면 지우고 다시 만듭니다 |
+| `--tactile` | 꺼짐 | (v2.1 만) PaXini 촉각 열, 50 Hz 원본, `meta/tactile.json` 을 추가합니다 |
+| `--effort` | 꺼짐 | (v2.1 만) 팔 관절 토크 `observation.arm_effort` [14] (Nm) 를 추가합니다 |
 
 ## 변환 방식
 
@@ -121,6 +147,9 @@ v2.1 데이터셋의 구조, 값의 튐, 영상 프레임 수를 확인합니다
 - **프레임 레이트는 공백을 뺀 간격의 평균으로 추정합니다.** 간격의 중앙값은 실제보다 높게 나옵니다.
 - **action 은 운영자 입력이 아니라 하드웨어 직전의 명령입니다.** 팔은 관절 목표 위치, 손은 모터 목표 7개입니다.
   학습된 정책이 같은 자리에 같은 형태로 명령을 보낼 수 있게 하기 위해서입니다.
+- **촉각은 보간하지 않고 프레임 시각 이전의 가장 최근 샘플을 붙입니다.** 센서마다 `header.stamp ≤ 프레임 시각` 인 샘플을
+  그대로 씁니다. 실행할 때 로봇은 과거 샘플만 알 수 있으므로, 미래 샘플이 학습에 섞이지 않게 하기 위해서입니다.
+  촉각 스트림도 커버리지 클리핑에 들어가서 모든 프레임에 샘플이 있습니다.
 
 ## 파일
 
@@ -132,5 +161,6 @@ v2.1 데이터셋의 구조, 값의 튐, 영상 프레임 수를 확인합니다
 | `bag_to_mp4.py` | 카메라 토픽을 mp4 로 (리뷰용) |
 | `check_ds.py` | 변환한 v2.1 데이터셋 점검 |
 | `config/deux_topics.json` | 레코더가 기록하는 토픽 목록과 역할 |
+| `tactile/pxsr_stddp03b_points.json` | PaXini GEN3 DP-M2826 127점 좌표 (mm, 제조사 시트 PXSR-STDDP03B). `--tactile` 이 `meta/tactile.json` 에 넣습니다 |
 
 스크립트들은 같은 폴더에 두고 실행해야 합니다 (`convert_to_lerobot_v3.py` 를 서로 불러 씁니다).

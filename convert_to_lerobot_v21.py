@@ -79,6 +79,97 @@ def group_names(group: str) -> list[str]:
     return [f"{side}_hand_motor{i + 1}_rad" for i in range(core.HAND_DOF)]
 
 
+TACTILE_PATH = "tactile/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet"
+TACTILE_POINTS_JSON = Path(__file__).resolve().parent / "tactile" / "pxsr_stddp03b_points.json"
+TACTILE_ORDER = [(s, f) for s in ("left", "right") for f in core.TACTILE_SENSORS.values()]   # 4 센서 순서
+EFFORT_NAMES = [f"{core.ARM_PREFIX[s]}joint{i + 1}_nm" for s in ("left", "right") for i in range(core.ARM_DOF)]
+
+
+def tactile_names(side: str) -> list[str]:
+    return [f"{side}_{f}_p{p + 1:03d}_{a}" for f in core.TACTILE_SENSORS.values()
+            for p in range(core.TACTILE_POINTS) for a in ("fx", "fy", "fz")]
+
+
+def extra_features(tactile: bool, effort: bool) -> dict[str, dict]:
+    feats: dict[str, dict] = {}
+    if effort:
+        feats["observation.arm_effort"] = {"dtype": "float32", "shape": [len(EFFORT_NAMES)], "names": EFFORT_NAMES}
+    if tactile:
+        for side in ("left", "right"):
+            feats[f"observation.tactile.{side}"] = {"dtype": "float32", "shape": [2 * core.TACTILE_POINTS * 3],
+                                                    "names": tactile_names(side)}
+        feats["observation.tactile_resultant"] = {"dtype": "float32", "shape": [12],
+                                                  "names": [f"{s}_{f}_{a}_n" for s, f in TACTILE_ORDER for a in ("fx", "fy", "fz")]}
+        feats["observation.tactile_age_ms"] = {"dtype": "float32", "shape": [4],
+                                               "names": [f"{s}_{f}_age_ms" for s, f in TACTILE_ORDER]}
+    return feats
+
+
+def extra_columns(plan: dict) -> dict[str, np.ndarray]:
+    """plan["extras"] → parquet 에 들어갈 2차원 float32 열 (값은 그대로, 모양만 펼침)."""
+    out = {}
+    for key, a in plan.get("extras", {}).items():
+        out[key] = np.asarray(a, dtype=np.float32).reshape(len(a), -1)
+    return out
+
+
+def write_tactile_stream(path: Path, data: dict, t0: float) -> int:
+    """50Hz 원본 촉각을 에피소드 하나에 parquet 하나로. 행 = 센서 메시지 하나, 시간순."""
+    rows = []
+    for (side, sid), t in sorted(data["tactile"].items()):
+        n = len(t["ts"])
+        rows.append({"time_s": t["ts"] - t0, "stamp_s": t["ts"], "side": np.array([side] * n),
+                     "sensor_id": np.full(n, sid, np.int8), "sequence": t["seq"], "stm_tick_ms": t["tick"],
+                     "spi_crc_valid": t["crc"], "distribution_status": t["dstat"], "resultant_status": t["rstat"],
+                     "fx_raw": t["fx"], "fy_raw": t["fy"], "fz_raw": t["fz"], "resultant_raw_bytes": t["res"]})
+    cat = {k: np.concatenate([r[k] for r in rows]) for k in rows[0]}
+    order = np.argsort(cat["stamp_s"], kind="stable")
+    cat = {k: v[order] for k, v in cat.items()}
+
+    def fixed(a: np.ndarray, typ) -> pa.ListArray:
+        offsets = pa.array(np.arange(0, a.size + 1, a.shape[1], dtype=np.int32))
+        return pa.ListArray.from_arrays(offsets, pa.array(a.ravel(), type=typ))
+
+    table = pa.table({
+        "time_s": pa.array(cat["time_s"], pa.float64()), "stamp_s": pa.array(cat["stamp_s"], pa.float64()),
+        "side": pa.array(cat["side"].astype(str)), "sensor_id": pa.array(cat["sensor_id"], pa.int8()),
+        "sequence": pa.array(cat["sequence"], pa.int64()), "stm_tick_ms": pa.array(cat["stm_tick_ms"], pa.int64()),
+        "spi_crc_valid": pa.array(cat["spi_crc_valid"], pa.bool_()),
+        "distribution_status": pa.array(cat["distribution_status"], pa.int16()),
+        "resultant_status": pa.array(cat["resultant_status"], pa.int16()),
+        "fx_raw": fixed(cat["fx_raw"], pa.int8()), "fy_raw": fixed(cat["fy_raw"], pa.int8()),
+        "fz_raw": fixed(cat["fz_raw"], pa.uint8()), "resultant_raw_bytes": fixed(cat["resultant_raw_bytes"], pa.uint8()),
+    })
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(table, path)
+    return len(order)
+
+
+def tactile_meta(fps: int) -> dict:
+    points = json.loads(TACTILE_POINTS_JSON.read_text()) if TACTILE_POINTS_JSON.exists() else None
+    return {
+        "sensor": "PaXini PX6AX-GEN3-DP-M2826-Omega (127 taxels)", "layout": "PXSR-STDDP03B",
+        "topics": core.TACTILE_TOPIC, "sensor_id": {str(k): v for k, v in core.TACTILE_SENSORS.items()},
+        "frame_match": f"as-of: for each {fps} fps frame time t (ego camera header.stamp grid), the latest sample "
+                       "of each sensor with header.stamp <= t, values copied without interpolation; "
+                       "tactile streams are included in coverage clipping, so every frame has a sample",
+        "clock": "header.stamp (RPi, synced to Thor within ~1 ms). stm_tick_ms runs ~2% slow vs header.stamp: not used for timing",
+        "columns": {
+            "observation.tactile.{left,right}": "[762] = thumb 127 x (fx,fy,fz) then index 127 x (fx,fy,fz); raw counts "
+                                                "(fx,fy int8, fz uint8). Per-point newton scale is not specified by the vendor "
+                                                "docs at hand (estimated ~0.018-0.02 N/count from the resultant)",
+            "observation.tactile_resultant": "[12] = (left thumb, left index, right thumb, right index) x (Fx,Fy,Fz) in N "
+                                             "= resultant_raw_bytes x 0.1 (Fx,Fy as int8, Fz as uint8)",
+            "observation.tactile_age_ms": "[4] = same sensor order, frame time minus the attached sample's stamp (ms)",
+        },
+        "native_stream": {"path": TACTILE_PATH, "rate_hz": 50,
+                          "time_s": "stamp minus the episode's frame-0 time (negative = before frame 0, kept for history windows)"},
+        "not_applied": ["zero offset / tare (left thumb shows 0<->2 count offsets with the hand open)",
+                        "per-point newton conversion", "left->right mirroring", "point deadband: values below 2 counts read 0"],
+        "points_mm": points,
+    }
+
+
 ARM_VEL_COLS = {"observation.arm_velocity": ("states", "observation.state"), "action.arm_velocity": ("actions", "action")}
 ARM_VEL_NAMES = [f"{core.ARM_PREFIX[s]}joint{i + 1}_rad_s" for s in ("left", "right") for i in range(core.ARM_DOF)]
 
@@ -255,7 +346,8 @@ def write_parquet(path: Path, state: np.ndarray, action: np.ndarray, fps: int,
 
 # ---------------------------------------------------------------- 메타
 def make_info(n_eps: int, n_frames: int, n_tasks: int, fps: int, cam_shape: dict,
-              action_groups: tuple[str, ...], vcodec: str, arm_vel: bool = False) -> dict:
+              action_groups: tuple[str, ...], vcodec: str, arm_vel: bool = False,
+              tactile: bool = False, effort: bool = False) -> dict:
     features: dict[str, dict] = {}
     for key in core.CAM_TOPIC:
         h, w = cam_shape[key][:2]
@@ -272,6 +364,7 @@ def make_info(n_eps: int, n_frames: int, n_tasks: int, fps: int, cam_shape: dict
     if arm_vel:
         for col in ARM_VEL_COLS:
             features[col] = {"dtype": "float32", "shape": [len(ARM_VEL_NAMES)], "names": list(ARM_VEL_NAMES)}
+    features.update(extra_features(tactile, effort))
     features["timestamp"] = {"dtype": "float32", "shape": [1], "names": None}
     for k in ("frame_index", "episode_index", "index", "task_index"):
         features[k] = {"dtype": "int64", "shape": [1], "names": None}
@@ -288,6 +381,7 @@ def make_info(n_eps: int, n_frames: int, n_tasks: int, fps: int, cam_shape: dict
         "splits": {"train": f"0:{n_eps}"},
         "data_path": DATA_PATH,
         "video_path": VIDEO_PATH,
+        **({"tactile_path": TACTILE_PATH} if tactile else {}),
         "features": features,
     }
 
@@ -327,6 +421,9 @@ def main() -> None:
     ap.add_argument("--crf", type=int, default=None, help="비디오 품질 (기본 svtav1 30 / x264 23)")
     ap.add_argument("--gop", type=int, default=2, help="키프레임 간격 (기본 2 = LeRobot 과 동일)")
     ap.add_argument("--overwrite", action="store_true", help="출력 디렉토리가 있으면 삭제 후 생성")
+    ap.add_argument("--tactile", action="store_true",
+                    help="PaXini 촉각 열 + 50Hz 원본 + meta/tactile.json 추가 (촉각 토픽이 없는 에피소드는 건너뜀)")
+    ap.add_argument("--effort", action="store_true", help="팔 관절 토크 열 추가: observation.arm_effort [14] (Nm)")
     args = ap.parse_args()
     if args.max_img_dt is not None and args.max_img_dt <= 0:
         args.max_img_dt = None
@@ -351,12 +448,17 @@ def main() -> None:
     tasks: dict[str, int] = {}
     episodes: list[dict] = []
     ep_stats: list[dict] = []
+    tactile_qc: list[dict] = []
     skipped: list[str] = []
     total = 0
 
     for mcap_path in mcaps:
         plan = core.plan_episode(mcap_path, args, pipe)
         name = mcap_path.parent.name
+        if plan.get("tactile_missing"):
+            log(f"  건너뜀: 촉각 토픽 없음 {plan['tactile_missing']}")
+            skipped.append(name)
+            continue
         if args.max_drop and plan["drop_ratio"] > args.max_drop:
             log(f"  건너뜀: 드랍 {plan['drop_ratio'] * 100:.1f}% > --max-drop {args.max_drop * 100:.0f}%")
             skipped.append(name)
@@ -381,9 +483,15 @@ def main() -> None:
             extra = {col: stack(plan[src], f"{prefix}", ("left_arm_vel", "right_arm_vel"))
                      for col, (src, prefix) in ARM_VEL_COLS.items()}
 
+        extra = {**(extra or {}), **extra_columns(plan)} or None
+
         img_stats = write_videos(mcap_path, plan, out, ep_idx, fps, vcodec, crf, args.gop)
         cols = write_parquet(out / DATA_PATH.format(episode_chunk=ep_idx // CHUNKS_SIZE, episode_index=ep_idx),
                              state, action, fps, ep_idx, total, task_idx, extra)
+        if args.tactile:
+            nmsg = write_tactile_stream(out / TACTILE_PATH.format(episode_chunk=ep_idx // CHUNKS_SIZE, episode_index=ep_idx),
+                                        plan["data"], float(plan["grid"][0]))
+            tactile_qc.append({"episode_index": ep_idx, "source": name, "native_messages": nmsg, **plan["tactile_qc"]})
 
         n = len(state)
         episodes.append({"episode_index": ep_idx, "tasks": [plan["task"]], "length": n})
@@ -400,7 +508,11 @@ def main() -> None:
     write_jsonl(meta / "tasks.jsonl", [{"task_index": i, "task": t} for t, i in tasks.items()])
     write_jsonl(meta / "episodes.jsonl", episodes)
     write_jsonl(meta / "episodes_stats.jsonl", ep_stats)
-    info = make_info(len(episodes), total, len(tasks), fps, cam_shape, action_groups, vcodec, args.arm_vel)
+    info = make_info(len(episodes), total, len(tasks), fps, cam_shape, action_groups, vcodec, args.arm_vel,
+                     args.tactile, args.effort)
+    if args.tactile:
+        (meta / "tactile.json").write_text(json.dumps(tactile_meta(fps), indent=1, ensure_ascii=False) + "\n")
+        write_jsonl(meta / "tactile_qc.jsonl", tactile_qc)
     (meta / "info.json").write_text(json.dumps(info, indent=4, ensure_ascii=False) + "\n")
 
     log(f"완료: {out}  (v2.1, 에피소드 {len(episodes)}, 프레임 {total}, fps {fps}, task {len(tasks)}개)")

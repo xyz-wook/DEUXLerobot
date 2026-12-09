@@ -68,6 +68,9 @@ ARM_STATE_TOPIC = "/arm/joint_states"
 HAND_INFO_TOPIC = {"left": "/hand/left/info", "right": "/hand/right/info"}
 HAND_CMD_TOPIC = {"left": "/hand/left/action_joint", "right": "/hand/right/action_joint"}
 TASK_TOPIC = "/task/instruction"
+TACTILE_TOPIC = {"left": "/hand/left/tactile", "right": "/hand/right/tactile"}
+TACTILE_SENSORS = {1: "thumb", 2: "index"}            # deux_hand TactileData.sensor_id
+TACTILE_POINTS = 127                                  # PaXini PX6AX-GEN3-DP-M2826-Omega
 ARM_PREFIX = {"left": "arm_l_", "right": "arm_r_"}
 ARM_DOF = 7
 HAND_DOF = 7
@@ -313,7 +316,7 @@ def find_mcaps(path: Path) -> list[Path]:
     sys.exit(f"[CONV] mcap 없음: {path}")
 
 
-def scan(mcap_path: Path, clock: str, pipe: "ImagePipeline") -> dict:
+def scan(mcap_path: Path, clock: str, pipe: "ImagePipeline", tactile: bool = False, effort: bool = False) -> dict:
     """1-pass: 타임스탬프 + 상태/액션 값 수집 (이미지는 stamp 만, 페이로드 디코딩은 해상도 확인용 1장)."""
     decode = Decoders()
     cam_topics = set(CAM_TOPIC.values())
@@ -325,6 +328,8 @@ def scan(mcap_path: Path, clock: str, pipe: "ImagePipeline") -> dict:
         "arm_ts": [],
         "arm_pos": [],
         "arm_vel": [],
+        "arm_eff": [],
+        "tactile": {},
         "arm_names": None,
         "hand": {s: {"ts": [], "val": []} for s in ("left", "right")},
         "hand_cmd": {s: {"ts": [], "val": []} for s in ("left", "right")},
@@ -335,6 +340,7 @@ def scan(mcap_path: Path, clock: str, pipe: "ImagePipeline") -> dict:
     hand_info_rev = {v: k for k, v in HAND_INFO_TOPIC.items()}
     hand_cmd_rev = {v: k for k, v in HAND_CMD_TOPIC.items()}
     cam_rev = {v: k for k, v in CAM_TOPIC.items()}
+    tac_rev = {v: k for k, v in TACTILE_TOPIC.items()} if tactile else {}
 
     with mcap_path.open("rb") as fh:
         for schema, channel, message in make_reader(fh).iter_messages():
@@ -374,6 +380,25 @@ def scan(mcap_path: Path, clock: str, pipe: "ImagePipeline") -> dict:
                 out["arm_pos"].append(list(dec.position))
                 vel = list(dec.velocity)
                 out["arm_vel"].append(vel if len(vel) == len(names) else [np.nan] * len(names))
+                if effort:
+                    eff = list(dec.effort)
+                    out["arm_eff"].append(eff if len(eff) == len(names) else [np.nan] * len(names))
+            elif topic in tac_rev:
+                dec = decode(channel, schema, message.data)
+                if int(dec.point_count) != TACTILE_POINTS or len(dec.fz_raw) != TACTILE_POINTS:
+                    sys.exit(f"[CONV] {topic} point_count {dec.point_count} (기대 {TACTILE_POINTS})")
+                t = out["tactile"].setdefault((tac_rev[topic], int(dec.sensor_id)), defaultdict(list))
+                t["ts"].append(stamp_of(message, dec, clock))
+                t["frame_id"].append(dec.header.frame_id)
+                t["seq"].append(int(dec.sequence))
+                t["tick"].append(int(dec.stm_tick_ms))
+                t["crc"].append(bool(dec.spi_crc_valid))
+                t["dstat"].append(int(dec.distribution_status))
+                t["rstat"].append(int(dec.resultant_status))
+                t["fx"].append(np.asarray(dec.fx_raw, dtype=np.int16).astype(np.int8))
+                t["fy"].append(np.asarray(dec.fy_raw, dtype=np.int16).astype(np.int8))
+                t["fz"].append(np.frombuffer(bytes(dec.fz_raw), dtype=np.uint8))
+                t["res"].append(np.frombuffer(bytes(dec.resultant_raw_bytes), dtype=np.uint8))
             elif topic in hand_info_rev or topic in hand_cmd_rev:
                 dec = decode(channel, schema, message.data)
                 bucket = (
@@ -407,6 +432,16 @@ def scan(mcap_path: Path, clock: str, pipe: "ImagePipeline") -> dict:
     out["traj_ts"], out["traj_pos"], out["traj_vel"] = out["traj_ts"][order], out["traj_pos"][order], out["traj_vel"][order]
     order = np.argsort(out["arm_ts"], kind="stable")
     out["arm_ts"], out["arm_pos"], out["arm_vel"] = out["arm_ts"][order], out["arm_pos"][order], out["arm_vel"][order]
+    if effort and len(out["arm_eff"]):
+        out["arm_eff"] = np.asarray(out["arm_eff"], dtype=np.float64)[order]
+    for key, t in out["tactile"].items():
+        order = np.argsort(np.asarray(t["ts"]), kind="stable")
+        arrays = {"ts": np.float64, "seq": np.int64, "tick": np.int64, "crc": bool, "dstat": np.int16, "rstat": np.int16}
+        tt = {k: np.asarray(t[k], dtype=dt)[order] for k, dt in arrays.items()}
+        for k in ("fx", "fy", "fz", "res"):
+            tt[k] = np.stack(t[k])[order]
+        tt["frame_id"] = sorted(set(t["frame_id"]))
+        out["tactile"][key] = tt
     for group in ("hand", "hand_cmd"):
         for side in ("left", "right"):
             bucket = out[group][side]
@@ -485,6 +520,7 @@ def build_grid(data: dict, args, fps: int) -> tuple[np.ndarray, float]:
     if not args.no_clip:
         streams = [data["arm_ts"], data["traj_ts"]] + [data["hand"][s]["ts"] for s in ("left", "right")]
         streams += [data["cam_ts"][k] for k in CAM_TOPIC if k != MASTER_CAM]
+        streams += [t["ts"] for t in data.get("tactile", {}).values()]   # --tactile 일 때만 있음
         lo = max(s[0] for s in streams if len(s))
         hi = min(s[-1] for s in streams if len(s))
         keep = (grid >= lo) & (grid <= hi)
@@ -625,7 +661,13 @@ def normalize_hand_units(states: dict, actions: dict, mode: str) -> str:
 
 def plan_episode(mcap_path: Path, args, pipe: ImagePipeline) -> dict:
     log(f"스캔: {mcap_path.name}")
-    data = scan(mcap_path, args.clock, pipe)
+    want_tactile, want_effort = bool(getattr(args, "tactile", False)), bool(getattr(args, "effort", False))
+    data = scan(mcap_path, args.clock, pipe, tactile=want_tactile, effort=want_effort)
+    tactile_missing = [f"{TACTILE_TOPIC[s]} sensor {i}" for s in ("left", "right") for i in TACTILE_SENSORS
+                       if want_tactile and len(data["tactile"].get((s, i), {}).get("ts", [])) == 0]
+    if tactile_missing:   # 클리핑 전에 판정: 촉각이 없으면 이 에피소드는 촉각 데이터셋에 넣을 수 없음
+        log(f"  촉각 없음: {tactile_missing}")
+        return {"tactile_missing": tactile_missing}
     master = data["cam_ts"].get(MASTER_CAM)
     if master is None or len(master) == 0:
         sys.exit(f"[CONV] 마스터 카메라 {CAM_TOPIC[MASTER_CAM]} 메시지 없음")
@@ -680,6 +722,41 @@ def plan_episode(mcap_path: Path, args, pipe: ImagePipeline) -> dict:
         log(f"  경고: {HAND_CMD_TOPIC['left']} / {HAND_CMD_TOPIC['right']} 미녹화 → hand action 없음")
     normalize_hand_units(states, actions, getattr(args, "hand_unit", "auto"))
 
+    extras: dict[str, np.ndarray] = {}
+    tactile_qc: dict = {}
+    if want_effort:
+        eff = split_arm(interp(grid, data["arm_ts"], data["arm_eff"]), data["arm_names"])
+        extras["observation.arm_effort"] = np.concatenate([eff["left"], eff["right"]], axis=1).astype(np.float32)
+    if want_tactile:
+        per_side = {s: [] for s in ("left", "right")}
+        res, age = [], []
+        for side in ("left", "right"):
+            for sid, finger in TACTILE_SENSORS.items():
+                t = data["tactile"][(side, sid)]
+                i = np.searchsorted(t["ts"], grid, side="right") - 1   # as-of: stamp <= 격자 시각
+                if (i < 0).any():
+                    sys.exit(f"[CONV] {TACTILE_TOPIC[side]} sensor {sid}: 격자 앞에 샘플 없음 (클리핑 확인)")
+                per_side[side].append(np.stack([t["fx"][i], t["fy"][i], t["fz"][i]], axis=-1).astype(np.int16))  # (n,127,3)
+                rb = t["res"][i].astype(np.int16)
+                fxy = np.where(rb[:, :2] > 127, rb[:, :2] - 256, rb[:, :2])          # Fx·Fy int8, Fz uint8
+                res.append(np.concatenate([fxy, rb[:, 2:]], axis=1).astype(np.float32) * 0.1)   # N
+                age.append(((grid - t["ts"][i]) * 1e3).astype(np.float32))
+                ds = np.diff(t["seq"])
+                rate = (len(t["ts"]) - 1) / max(t["ts"][-1] - t["ts"][0], 1e-9)
+                tactile_qc[f"{side}_{finger}"] = {
+                    "samples": int(len(t["ts"])), "rate_hz": round(float(rate), 2),
+                    "seq_gaps": int((ds > 1).sum()), "seq_missing": int((ds[ds > 1] - 1).sum()),
+                    "seq_dup_or_back": int((ds <= 0).sum()), "crc_false": int((~t["crc"]).sum()),
+                    "age_ms_max": round(float(age[-1].max()), 1), "age_ms_p99": round(float(np.percentile(age[-1], 99)), 1),
+                    "frame_id": t["frame_id"]}
+        extras["observation.tactile.left"] = np.stack(per_side["left"], axis=1)    # (n, 2, 127, 3) int16
+        extras["observation.tactile.right"] = np.stack(per_side["right"], axis=1)
+        extras["observation.tactile_resultant"] = np.stack(res, axis=1)          # (n, 4, 3) N
+        extras["observation.tactile_age_ms"] = np.stack(age, axis=1)             # (n, 4)
+        worst = max(v["age_ms_max"] for v in tactile_qc.values())
+        log("  촉각: " + ", ".join(f"{k} {v['rate_hz']}Hz gap{v['seq_gaps']} crc✗{v['crc_false']}" for k, v in tactile_qc.items())
+            + f" | 최대 age {worst:.1f}ms")
+
     # 팔 속도 (--arm-vel): 위치와 같은 토픽, 같은 정렬
     arm_vel = bool(getattr(args, "arm_vel", False))
     if arm_vel:
@@ -721,6 +798,8 @@ def plan_episode(mcap_path: Path, args, pipe: ImagePipeline) -> dict:
         "cam_shape": {k: tuple(v) for k, v in data["cam_shape"].items()},
         "pipe": pipe,
         "task": task,
+        "extras": extras,
+        "tactile_qc": tactile_qc,
     }
 
 
