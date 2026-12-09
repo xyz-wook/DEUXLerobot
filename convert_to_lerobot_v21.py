@@ -29,6 +29,15 @@ v3 와의 차이:
     observation.arm_velocity [14] = /arm/joint_states 의 velocity (rad/s, 왼팔 7 · 오른팔 7)
     action.arm_velocity      [14] = joint_trajectory 의 velocities (rad/s)
 
+--config 로 토픽 설정을 고른다. 기본 config/deux_topics.json 은 촉각 없음(예전 출력 그대로),
+config/deux_topics_tactile.json 을 주면 촉각과 팔 관절 토크가 들어간다 (--tactile / --effort 는 단축 옵션):
+    observation.tactile.left / .right [762] = 엄지 127점 × (fx,fy,fz) 다음 검지 127점 × (fx,fy,fz), raw count
+    observation.tactile_resultant [12]      = 왼엄지·왼검지·오른엄지·오른검지 × (Fx,Fy,Fz) N (합력 레지스터 × 0.1)
+    observation.tactile_age_ms [4]          = 붙인 샘플이 프레임 시각보다 얼마나 앞섰는지 (ms)
+    observation.arm_effort [14]             = /arm/joint_states effort (Nm)
+    tactile/chunk-000/episode_000000.parquet = 50Hz 원본, meta/tactile.json, meta/tactile_qc.jsonl
+  프레임 시각마다 센서별로 header.stamp ≤ t 인 최신 샘플을 보간 없이 붙인다. 영점·N 환산·거울 변환은 하지 않는다.
+
 필요: ffmpeg (PATH). 파이썬 패키지는 `uv run` 이 설치한다.
 사용:
   uv run convert_to_lerobot_v21.py ~/DeuxDataset/20261103 -o ~/data/lerobot/deux_task_v21 --task "pick up the bread"
@@ -83,6 +92,28 @@ TACTILE_PATH = "tactile/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.pa
 TACTILE_POINTS_JSON = Path(__file__).resolve().parent / "tactile" / "pxsr_stddp03b_points.json"
 TACTILE_ORDER = [(s, f) for s in ("left", "right") for f in core.TACTILE_SENSORS.values()]   # 4 센서 순서
 EFFORT_NAMES = [f"{core.ARM_PREFIX[s]}joint{i + 1}_nm" for s in ("left", "right") for i in range(core.ARM_DOF)]
+CONFIG_DIR = Path(__file__).resolve().parent / "config"
+DEFAULT_CONFIG = CONFIG_DIR / "deux_topics.json"     # 촉각 없음. 촉각까지: config/deux_topics_tactile.json
+
+
+def load_topic_config(path: Path) -> dict:
+    """토픽 설정에서 선택 열을 정한다.
+
+    촉각: topics 에 modality 가 observation.tactile.* 인 항목이 있으면 켠다 (토픽 이름은 변환기와 같아야 함).
+    팔 관절 토크: "convert": {"arm_effort": true} 이면 켠다 (/arm/joint_states 의 effort 필드라 따로 토픽이 없음).
+    """
+    if not path.exists() and not path.is_absolute() and (CONFIG_DIR / path.name).exists():
+        path = CONFIG_DIR / path.name                      # --config deux_topics_tactile.json 처럼 이름만 줘도 됨
+    if not path.exists():
+        sys.exit(f"[CONV] 토픽 설정 없음: {path}")
+    cfg = json.loads(path.read_text())
+    tactile_topics = {t["name"]: t["modality"] for t in cfg.get("topics", [])
+                      if str(t.get("modality", "")).startswith("observation.tactile")}
+    unknown = set(tactile_topics) - set(core.TACTILE_TOPIC.values())
+    if unknown:
+        sys.exit(f"[CONV] {path.name}: 변환기가 모르는 촉각 토픽 {sorted(unknown)} (가능: {list(core.TACTILE_TOPIC.values())})")
+    return {"path": path, "tactile": bool(tactile_topics),
+            "effort": bool(cfg.get("convert", {}).get("arm_effort", False))}
 
 
 def tactile_names(side: str) -> list[str]:
@@ -421,12 +452,19 @@ def main() -> None:
     ap.add_argument("--crf", type=int, default=None, help="비디오 품질 (기본 svtav1 30 / x264 23)")
     ap.add_argument("--gop", type=int, default=2, help="키프레임 간격 (기본 2 = LeRobot 과 동일)")
     ap.add_argument("--overwrite", action="store_true", help="출력 디렉토리가 있으면 삭제 후 생성")
+    ap.add_argument("--config", type=Path, default=DEFAULT_CONFIG, metavar="JSON",
+                    help="토픽 설정. 기본 config/deux_topics.json = 촉각 없음. "
+                         "촉각·팔 관절 토크까지 넣으려면 config/deux_topics_tactile.json")
     ap.add_argument("--tactile", action="store_true",
-                    help="PaXini 촉각 열 + 50Hz 원본 + meta/tactile.json 추가 (촉각 토픽이 없는 에피소드는 건너뜀)")
-    ap.add_argument("--effort", action="store_true", help="팔 관절 토크 열 추가: observation.arm_effort [14] (Nm)")
+                    help="촉각 설정 없이 촉각만 켜는 단축 옵션 (PaXini 촉각 열 + 50Hz 원본 + meta/tactile.json)")
+    ap.add_argument("--effort", action="store_true", help="팔 관절 토크만 켜는 단축 옵션: observation.arm_effort [14] (Nm)")
     args = ap.parse_args()
     if args.max_img_dt is not None and args.max_img_dt <= 0:
         args.max_img_dt = None
+    cfg = load_topic_config(args.config)
+    args.tactile = args.tactile or cfg["tactile"]
+    args.effort = args.effort or cfg["effort"]
+    log(f"토픽 설정: {cfg['path'].name} → 촉각 {'켬' if args.tactile else '끔'}, 팔 관절 토크 {'켬' if args.effort else '끔'}")
 
     if shutil.which("ffmpeg") is None:
         sys.exit("[CONV] ffmpeg 가 PATH 에 없음")

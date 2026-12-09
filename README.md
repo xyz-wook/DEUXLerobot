@@ -83,13 +83,25 @@ uv run convert_to_lerobot_v21.py ~/DeuxDataset/20261103 \
 
 #### 촉각·팔 관절 토크 (선택, v2.1)
 
-`/hand/{left,right}/tactile` 이 녹화된 데이터(빨래 개기 등)는 `--tactile` 을 붙이면 PaXini 촉각이 함께 들어갑니다.
-`--effort` 는 팔 관절 토크를 넣습니다. 둘 다 붙이지 않으면 결과는 예전과 바이트 단위로 같습니다.
+토픽 설정이 두 가지입니다. 아무것도 주지 않으면 촉각 없는 기본 설정으로 변환하고, 결과는 예전과 바이트 단위로 같습니다.
+
+| 설정 | 내용 | 쓰는 법 |
+|---|---|---|
+| `config/deux_topics.json` | 촉각 없음 | 기본값 (`--config` 생략) |
+| `config/deux_topics_tactile.json` | 위 + `/hand/{left,right}/tactile` + 팔 관절 토크 | `--config config/deux_topics_tactile.json` |
+
+`/hand/{left,right}/tactile` 이 녹화된 데이터(빨래 개기 등)는 촉각 설정을 주면 PaXini 촉각과 팔 관절 토크가 함께 들어갑니다.
 
 ```bash
 uv run convert_to_lerobot_v21.py ~/DeuxDataset/20261207 ~/DeuxDataset/20261208 \
-    -o ~/data/lerobot/deux_folding_laundry_tactile_v21 --task "Fold the laundry" --vcodec libsvtav1 --tactile --effort
+    -o ~/data/lerobot/deux_folding_laundry_tactile_v21 --task "Fold the laundry" --vcodec libsvtav1 \
+    --config config/deux_topics_tactile.json
 ```
+
+- 변환기는 설정의 `topics` 에 `observation.tactile.*` 역할이 있으면 촉각을, `"convert": {"arm_effort": true}` 이면 팔 관절 토크를 켭니다.
+  촉각 토픽 이름은 변환기가 아는 이름이어야 하고, 다르면 쓰기 전에 멈춥니다.
+- `--config` 에는 파일 이름만 줘도 됩니다(`config/` 폴더에서 찾음).
+- `--tactile`, `--effort` 는 설정 없이 하나씩 켜는 단축 옵션입니다. 촉각 설정과 결과가 같습니다.
 
 | 열 | 모양 | 내용 |
 |---|---|---|
@@ -135,8 +147,9 @@ v2.1 데이터셋의 구조, 값의 튐, 영상 프레임 수를 확인합니다
 | `--rotate CAM=DEG` | 없음 | 카메라 회전 (90 / 180 / 270) |
 | `--cams <json>` | 없음 | 손 카메라 어안 보정 설정 |
 | `--overwrite` | 꺼짐 | 출력 폴더가 있으면 지우고 다시 만듭니다 |
-| `--tactile` | 꺼짐 | (v2.1 만) PaXini 촉각 열, 50 Hz 원본, `meta/tactile.json` 을 추가합니다 |
-| `--effort` | 꺼짐 | (v2.1 만) 팔 관절 토크 `observation.arm_effort` [14] (Nm) 를 추가합니다 |
+| `--config <json>` | `config/deux_topics.json` | (v2.1 만) 토픽 설정. `config/deux_topics_tactile.json` 이면 촉각·팔 관절 토크를 넣습니다 |
+| `--tactile` | 꺼짐 | (v2.1 만) 촉각만 켜는 단축 옵션: PaXini 촉각 열, 50 Hz 원본, `meta/tactile.json` |
+| `--effort` | 꺼짐 | (v2.1 만) 팔 관절 토크만 켜는 단축 옵션: `observation.arm_effort` [14] (Nm) |
 
 ## 변환 방식
 
@@ -160,7 +173,8 @@ v2.1 데이터셋의 구조, 값의 튐, 영상 프레임 수를 확인합니다
 | `audit_mcap.py` | 변환 전 에피소드 검수 |
 | `bag_to_mp4.py` | 카메라 토픽을 mp4 로 (리뷰용) |
 | `check_ds.py` | 변환한 v2.1 데이터셋 점검 |
-| `config/deux_topics.json` | 레코더가 기록하는 토픽 목록과 역할 |
+| `config/deux_topics.json` | 레코더가 기록하는 토픽 목록과 역할. v2.1 변환기의 기본 설정 (촉각 없음) |
+| `config/deux_topics_tactile.json` | 위 + PaXini 촉각 토픽 + 팔 관절 토크. `--config` 로 주면 촉각까지 변환 |
 | `tactile/pxsr_stddp03b_points.json` | PaXini GEN3 DP-M2826 127점 좌표 (mm, 제조사 시트 PXSR-STDDP03B). `--tactile` 이 `meta/tactile.json` 에 넣습니다 |
 
 스크립트들은 같은 폴더에 두고 실행해야 합니다 (`convert_to_lerobot_v3.py` 를 서로 불러 씁니다).

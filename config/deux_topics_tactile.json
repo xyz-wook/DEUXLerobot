@@ -1,0 +1,157 @@
+{
+  "_note": "레코더가 MCAP 에 기록하는 토픽 목록. modality 는 각 토픽이 데이터셋의 어느 feature 가 되는지 나타낸다. 이 파일은 촉각 포함 버전이다: PaXini 촉각 토픽이 있고, 변환기(convert_to_lerobot_v21.py --config)가 촉각·팔 관절 토크 열을 넣는다. 촉각 없는 기본 버전은 deux_topics.json.",
+  "dataset_name": "deux_demo",
+  "robot_id": "deux001",
+  "output_dir": "~/DeuxDataset",
+  "storage_id": "mcap",
+  "topics": [
+    {
+      "name": "/camera/image_transformed/compressed",
+      "type": "sensor_msgs/msg/CompressedImage",
+      "modality": "observation.image.egocentric",
+      "required": true,
+      "description": "egocentric camera"
+    },
+    {
+      "name": "/hand/left/cam0/compressed",
+      "type": "sensor_msgs/msg/CompressedImage",
+      "modality": "observation.image.hand_left_grasp",
+      "required": true,
+      "description": "left hand camera - grasp"
+    },
+    {
+      "name": "/hand/left/cam1/compressed",
+      "type": "sensor_msgs/msg/CompressedImage",
+      "modality": "observation.image.hand_left_side",
+      "required": true,
+      "description": "left hand camera - side"
+    },
+    {
+      "name": "/hand/right/cam0/compressed",
+      "type": "sensor_msgs/msg/CompressedImage",
+      "modality": "observation.image.hand_right_grasp",
+      "required": true,
+      "description": "right hand camera - grasp"
+    },
+    {
+      "name": "/hand/right/cam1/compressed",
+      "type": "sensor_msgs/msg/CompressedImage",
+      "modality": "observation.image.hand_right_side",
+      "required": true,
+      "description": "right hand camera - side"
+    },
+    {
+      "name": "/arm/joint_states",
+      "type": "sensor_msgs/msg/JointState",
+      "modality": "observation.state.arm",
+      "required": true,
+      "description": "ros2_control joint_state_broadcaster (양팔 14관절 관측). LeRobot 변환 시 arm_l_*/arm_r_* 접두사로 L/R 분리해서 사용"
+    },
+    {
+      "name": "/hand/left/info",
+      "type": "deux_hand_msgs/msg/HandCtlMessage",
+      "modality": "observation.state.left_hand",
+      "required": true,
+      "description": "left hand joint (RPi)"
+    },
+    {
+      "name": "/hand/right/info",
+      "type": "deux_hand_msgs/msg/HandCtlMessage",
+      "modality": "observation.state.right_hand",
+      "required": true,
+      "description": "right hand joint (RPi)"
+    },
+    {
+      "name": "/arm/deux_arm_controller/joint_trajectory",
+      "type": "trajectory_msgs/msg/JointTrajectory",
+      "modality": "action.arm",
+      "required": true,
+      "description": "양팔 14관절 setpoint 명령 (single-point 스트리밍, ~100Hz). 정책 배포 출력과 동일 형태. LeRobot 변환 시 arm_l_*/arm_r_* 로 action.left_arm/action.right_arm 분리"
+    },
+    {
+      "name": "/arm/deux_arm_controller/controller_state",
+      "type": "control_msgs/msg/JointTrajectoryControllerState",
+      "modality": "observation.state.arm_controller",
+      "required": false,
+      "description": "옵션: JTC per-tick reference/feedback (50Hz). 교차검증·정합 보조용"
+    },
+    {
+      "name": "/hand/left/action_joint",
+      "type": "deux_hand_msgs/msg/HandCtlMessage",
+      "modality": "action.left_hand",
+      "required": true,
+      "description": "left hand joint setpoint. RPi 가 0~1 개폐도를 joint target 으로 변환한 뒤, 모터 제어 직전 공통 지점에서 발행 → 정책이 대체할 값과 동일"
+    },
+    {
+      "name": "/hand/right/action_joint",
+      "type": "deux_hand_msgs/msg/HandCtlMessage",
+      "modality": "action.right_hand",
+      "required": true,
+      "description": "right hand joint setpoint. RPi 가 0~1 개폐도를 joint target 으로 변환한 뒤, 모터 제어 직전 공통 지점에서 발행 → 정책이 대체할 값과 동일"
+    },
+    {
+      "name": "/hand/left/tactile",
+      "type": "deux_hand_msgs/msg/TactileData",
+      "modality": "observation.tactile.left",
+      "required": true,
+      "description": "left hand PaXini GEN3 tactile (sensor_id 1 thumb, 2 index; 127 points fx/fy/fz raw + resultant), ~50 Hz per sensor, Best Effort"
+    },
+    {
+      "name": "/hand/right/tactile",
+      "type": "deux_hand_msgs/msg/TactileData",
+      "modality": "observation.tactile.right",
+      "required": true,
+      "description": "right hand PaXini GEN3 tactile (sensor_id 1 thumb, 2 index; 127 points fx/fy/fz raw + resultant), ~50 Hz per sensor, Best Effort"
+    },
+    {
+      "name": "/lift/command",
+      "type": "std_msgs/msg/Int8",
+      "modality": "action.lift",
+      "required": false,
+      "description": "lift up/down 명령 (엔코더 없음)"
+    },
+    {
+      "name": "/lift/limit_state",
+      "type": "std_msgs/msg/Int8",
+      "modality": "observation.state.lift_limit",
+      "required": false,
+      "description": "lift at_top/at_bottom 도달 신호 (있으면)"
+    },
+    {
+      "name": "/swerve/feedback",
+      "type": "sensor_msgs/msg/JointState",
+      "modality": "observation.state.swerve",
+      "required": false,
+      "description": "swerve 4모터 상태"
+    },
+    {
+      "name": "/swerve/cmd_vel",
+      "type": "geometry_msgs/msg/Twist",
+      "modality": "action.base",
+      "required": false,
+      "description": "베이스 이동 명령"
+    },
+    {
+      "name": "/task/instruction",
+      "type": "std_msgs/msg/String",
+      "modality": "annotation.language",
+      "required": false,
+      "description": "에피소드 태스크 언어 지시"
+    }
+  ],
+  "convert": {
+    "_note": "변환기 선택 열. arm_effort: /arm/joint_states 의 effort 를 observation.arm_effort [14] (Nm)로 넣는다.",
+    "arm_effort": true
+  },
+  "qos_overrides": {
+    "_note": "비워두면 rosbag2가 publisher QoS에 자동 맞춤(권장 기본값). 특정 토픽 강제 필요할 때만 채움.",
+    "example": {
+      "/hand_left/cam0/color/image_raw/compressed": {
+        "history": "keep_last",
+        "depth": 30,
+        "reliability": "reliable",
+        "durability": "volatile"
+      }
+    }
+  }
+}
