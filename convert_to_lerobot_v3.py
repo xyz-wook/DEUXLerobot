@@ -834,6 +834,17 @@ def preview(mcap_path: Path, pipe: ImagePipeline, index: int, out_dir: Path) -> 
                 break
 
 
+def video_codec_kwargs(dataset_cls, vcodec: str) -> dict:
+    """lerobot 0.5~0.6 은 create(vcodec=...), 0.7 부터는 create(rgb_encoder=RGBEncoderConfig(...))."""
+    import inspect
+
+    if "vcodec" in inspect.signature(dataset_cls.create).parameters:
+        return {"vcodec": vcodec}
+    from lerobot.configs.video import RGBEncoderConfig
+
+    return {"rgb_encoder": RGBEncoderConfig(vcodec=vcodec)}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="DEUX MCAP → LeRobot v3")
     ap.add_argument("input", type=Path, help="mcap 파일 또는 에피소드 디렉토리")
@@ -909,7 +920,7 @@ def main() -> None:
                 root=args.output,
                 robot_type="deux",
                 use_videos=True,
-                vcodec=args.vcodec,
+                **video_codec_kwargs(LeRobotDataset, args.vcodec),
             )
         elif plan["fps"] != dataset.fps:
             log(f"  경고: 이 에피소드 fps={plan['fps']} ≠ 데이터셋 fps={dataset.fps} — 라벨은 데이터셋 값으로 기록됨")
